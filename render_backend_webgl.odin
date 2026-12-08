@@ -8,6 +8,8 @@ import gl "vendor:wasm/WebGL"
 import hm "core:container/handle_map"
 import "log"
 import "core:strings"
+import "core:fmt"
+import sc "shader_compiler"
 
 RENDER_BACKEND_WEBGL :: Render_Backend_Interface {
 	state_type = WebGL_State,
@@ -18,21 +20,21 @@ RENDER_BACKEND_WEBGL :: Render_Backend_Interface {
 	set_vsync = webgl_set_vsync,
 	draw = webgl_draw,
 	resize_swapchain = webgl_resize_swapchain,
-	get_swapchain_width = webgl_get_swapchain_width,
-	get_swapchain_height = webgl_get_swapchain_height,
 	create_texture = webgl_create_texture,
 	load_texture = webgl_load_texture,
 	load_texture_compressed = webgl_load_texture_compressed,
 	update_texture = webgl_update_texture,
+	generate_mipmap = webgl_generate_mipmap,
 	destroy_texture = webgl_destroy_texture,
 	flip_render_textures = true,
 	create_render_texture = webgl_create_render_texture,
 	destroy_render_target = webgl_destroy_render_target,
+	shader_format = .GLSL_ES_300,
 	load_shader = webgl_load_shader,
 	destroy_shader = webgl_destroy_shader,
+	read_backbuffer = webgl_read_backbuffer,
+	read_render_texture = webgl_read_render_texture,
 
-	default_shader_vertex_source = webgl_default_shader_vertex_source,
-	default_shader_fragment_source = webgl_default_shader_fragment_source,
 	get_depth_clip_range = webgl_get_depth_clip_range,
 }
 
@@ -49,33 +51,6 @@ WebGL_State :: struct {
 	depth_test: bool,
 	border_wrap_warning_shown: bool,
 	texture_samplers: map[Texture_Sampler]gl.Sampler,
-}
-
-WebGL_Shader_Constant_Buffer :: struct {
-	buffer: gl.Buffer,
-	size: int,
-	block_index: i32,
-}
-
-WebGL_Shader_Constant_Type :: enum {
-	Uniform,
-	Block_Variable,
-}
-
-// OpenGL can have constants both in blocks (like constant buffers in D3D11), or as stand-alone
-// uniforms. We support both.
-WebGL_Shader_Constant :: struct {
-	type: WebGL_Shader_Constant_Type,
-
-	// if type is Uniform, then this is the uniform loc
-	// if type is Block_Variable, then this is the block loc
-	loc: i32, 
-
-	// if this is a block variable, then this is the offset to it
-	block_variable_offset: u32,
-
-	// if type is Uniform, then this contains the GL type of the uniform
-	uniform_type: gl.Enum,
 }
 
 WebGL_Texture :: struct {
@@ -106,9 +81,12 @@ WebGL_Shader :: struct {
 
 	program: gl.Program,
 
-	constant_buffers: []WebGL_Shader_Constant_Buffer,
-	constants: []WebGL_Shader_Constant,
+	constant_buffer: gl.Buffer,
+	has_constant_buffer: bool,
 	texture_bindings: []WebGL_Texture_Binding, 
+	uses_frag_coord_flip: bool,
+	frag_coord_flip_offset: int,
+	frag_coord_flip: [2]f32,
 }
 
 webgl_init :: proc(
@@ -162,6 +140,9 @@ webgl_init :: proc(
 
 	gl.Disable(gl.CULL_FACE)
 	gl.Enable(gl.BLEND)
+	gl.PixelStorei(gl.UNPACK_ALIGNMENT, 1)
+	gl.GetExtension("EXT_color_buffer_float")
+	gl.GetExtension("OES_texture_float_linear")
 
 	if s.depth_test {
 		gl.Enable(gl.DEPTH_TEST)
@@ -259,7 +240,27 @@ webgl_draw :: proc(s: ^WebGL_State, vertex_buffer: []u8, draw_calls: []Draw_Call
 		}
 
 		if .Constants in changed {
-			webgl_set_constants(call.constants, call.constants_data, gl_shd^)
+			webgl_set_constants(call.constants_data, gl_shd^)
+			gl_shd.frag_coord_flip = {}
+		}
+
+		if gl_shd.uses_frag_coord_flip && gl_shd.has_constant_buffer {
+			flip := [2]f32 { -1, f32(s.height) }
+
+			if flip_rt := hm.get(&s.render_targets, call.render_target); flip_rt != nil {
+				flip.y = f32(flip_rt.height)
+			}
+
+			if flip != gl_shd.frag_coord_flip {
+				gl_shd.frag_coord_flip = flip
+				gl.BindBuffer(gl.UNIFORM_BUFFER, gl_shd.constant_buffer)
+				gl.BufferSubData(
+					gl.UNIFORM_BUFFER,
+					uintptr(gl_shd.frag_coord_flip_offset),
+					size_of(flip),
+					&flip,
+				)
+			}
 		}
 
 		if .Textures in changed {
@@ -313,91 +314,16 @@ webgl_draw :: proc(s: ^WebGL_State, vertex_buffer: []u8, draw_calls: []Draw_Call
 }
 
 webgl_set_constants :: proc(
-	constants: []Shader_Constant_Location,
 	constants_data: []u8,
 	gl_shd: WebGL_Shader,
 ) {
-	assert(len(constants) == len(gl_shd.constants))
-
-	for cidx in 0..<len(gl_shd.constants) {
-		cpu_loc := constants[cidx]
-
-		if cpu_loc.size == 0 {
-			continue
-		}
-
-		gpu_loc := gl_shd.constants[cidx]
-
-		switch gpu_loc.type {
-		case .Block_Variable:
-			gpu_buffer_info := gl_shd.constant_buffers[gpu_loc.loc]
-			gpu_data := gpu_buffer_info.buffer
-			gl.BindBuffer(gl.UNIFORM_BUFFER, gpu_data)
-			src := constants_data[cpu_loc.offset:cpu_loc.offset+cpu_loc.size]
-			gl.BufferData(gl.UNIFORM_BUFFER, len(src), raw_data(src), gl.DYNAMIC_DRAW)
-			gl.BindBufferBase(gl.UNIFORM_BUFFER, gpu_loc.loc, gpu_data)	
-
-		case .Uniform:
-			loc := i32(gpu_loc.loc)
-			ptr := (rawptr)(&constants_data[cpu_loc.offset])
-			uptr: [^]u32 = (^u32)(ptr)
-			iptr: [^]i32 = (^i32)(ptr)
-			fptr: [^]f32 = (^f32)(ptr)
-
-			switch gpu_loc.uniform_type {
-			case gl.FLOAT:
-				gl.Uniform1f(loc, fptr[0])
-
-			case gl.FLOAT_VEC2:
-				gl.Uniform2f(loc, fptr[0], fptr[1])
-			case gl.FLOAT_MAT2:
-				gl.UniformMatrix2fv(loc, (^matrix[2,2]f32)(ptr)^)
-			case gl.FLOAT_MAT2x3:
-				gl.UniformMatrix2x3fv(loc, (^matrix[3,2]f32)(ptr)^)
-			case gl.FLOAT_MAT2x4:
-				gl.UniformMatrix2x4fv(loc, (^matrix[4,2]f32)(ptr)^)
-
-			case gl.FLOAT_VEC3:
-				gl.Uniform3f(loc, fptr[0], fptr[1], fptr[2])
-			case gl.FLOAT_MAT3x2:
-				gl.UniformMatrix3x2fv(loc, (^matrix[2,3]f32)(ptr)^)
-			case gl.FLOAT_MAT3:
-				gl.UniformMatrix3fv(loc, (^matrix[3,3]f32)(ptr)^)
-			case gl.FLOAT_MAT3x4:
-				gl.UniformMatrix3x4fv(loc, (^matrix[4,3]f32)(ptr)^)
-
-			case gl.FLOAT_VEC4:
-				gl.Uniform4f(loc, fptr[0], fptr[1], fptr[2], fptr[3])
-			case gl.FLOAT_MAT4x2:
-				gl.UniformMatrix4x2fv(loc, (^matrix[2,4]f32)(ptr)^)
-			case gl.FLOAT_MAT4x3:
-				gl.UniformMatrix4x3fv(loc, (^matrix[3,4]f32)(ptr)^)
-			case gl.FLOAT_MAT4:
-				gl.UniformMatrix4fv(loc, (^matrix[4,4]f32)(ptr)^)
-
-			case gl.INT:
-				gl.Uniform1i(loc, iptr[0])
-			case gl.INT_VEC2:
-				gl.Uniform2i(loc, iptr[0], iptr[1])
-			case gl.INT_VEC3:
-				gl.Uniform3i(loc, iptr[0], iptr[1], iptr[2])
-			case gl.INT_VEC4:
-				gl.Uniform4i(loc, iptr[0], iptr[1], iptr[2], iptr[3])
-
-			case gl.UNSIGNED_INT:
-				gl.Uniform1ui(loc, uptr[0])
-			case gl.UNSIGNED_INT_VEC2:
-				gl.Uniform2ui(loc, uptr[0], uptr[1])
-			case gl.UNSIGNED_INT_VEC3:
-				gl.Uniform3ui(loc, uptr[0], uptr[1], uptr[2])
-			case gl.UNSIGNED_INT_VEC4:
-				gl.Uniform4ui(loc, uptr[0], uptr[1], uptr[2], uptr[3])
-
-			case: log.errorf("Unknown type: %x", gpu_loc.uniform_type)
-			}
-
-		}
+	if !gl_shd.has_constant_buffer {
+		return
 	}
+
+	gl.BindBuffer(gl.UNIFORM_BUFFER, gl_shd.constant_buffer)
+	gl.BufferData(gl.UNIFORM_BUFFER, len(constants_data), raw_data(constants_data), gl.DYNAMIC_DRAW)
+	gl.BindBufferBase(gl.UNIFORM_BUFFER, 0, gl_shd.constant_buffer)
 }
 
 webgl_bind_textures :: proc(s: ^WebGL_State, textures: []Draw_Call_Texture, gl_shd: WebGL_Shader) {
@@ -427,14 +353,6 @@ webgl_resize_swapchain :: proc(s: ^WebGL_State, w, h: int) {
 	gl.Viewport(0, 0, i32(w), i32(h))
 }
 
-webgl_get_swapchain_width :: proc(s: ^WebGL_State) -> int {
-	return s.width
-}
-
-webgl_get_swapchain_height :: proc(s: ^WebGL_State) -> int {
-	return s.height
-}
-
 // WebGL hands out errors through a queue instead of return values, and nothing else in this backend
 // reads it, so it can hold something an earlier call left behind. Empty it, so that a check right
 // after a call only sees what that call did. The bound stops a lost context spinning here forever.
@@ -452,17 +370,25 @@ _webgl_create_texture :: proc(
 	width: int,
 	height: int,
 	format: Pixel_Format,
-	data: rawptr,
+	data: [][]u8,
 ) -> (WebGL_Texture, bool) {
 	id := gl.CreateTexture()
 	gl.BindTexture(gl.TEXTURE_2D, id)
 
-	pf := webgl_translate_pixel_format(format)
+	internal_format, pixel_format, pixel_type := webgl_translate_pixel_format(format)
 
 	webgl_drain_errors()
 
-	data_size := width*height*pixel_format_size(format)
-	gl.TexImage2D(gl.TEXTURE_2D, 0, pf, i32(width), i32(height), 0, gl.RGBA, gl.UNSIGNED_BYTE, data_size, data)
+	level_width := width
+	level_height := height
+
+	for level_data, level in data {
+		gl.TexImage2D(gl.TEXTURE_2D, i32(level), internal_format, i32(level_width), i32(level_height), 0, pixel_format, pixel_type, len(level_data), raw_data(level_data))
+		level_width = max(level_width / 2, 1)
+		level_height = max(level_height / 2, 1)
+	}
+
+	gl.TexParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, i32(len(data) - 1))
 
 	// This is where a texture that is too big for the GPU, or one the GPU has no memory left for,
 	// gets caught. Without the check it would become a texture that silently draws nothing.
@@ -483,8 +409,10 @@ webgl_create_texture :: proc(
 	width: int,
 	height: int,
 	format: Pixel_Format,
+	mip_levels: int,
 ) -> (Render_Backend_Texture, bool) {
-	texture, texture_ok := _webgl_create_texture(width, height, format, nil)
+	@(static, rodata) empty_data: [MAX_MIP_LEVELS][]u8
+	texture, texture_ok := _webgl_create_texture(width, height, format, empty_data[:mip_levels])
 
 	if !texture_ok {
 		return RENDER_BACKEND_TEXTURE_NONE, false
@@ -503,12 +431,12 @@ webgl_create_texture :: proc(
 
 webgl_load_texture :: proc(
 	s: ^WebGL_State,
-	data: []u8,
+	data: [][]u8,
 	width: int,
 	height: int,
 	format: Pixel_Format,
 ) -> (Render_Backend_Texture, bool) {
-	texture, texture_ok := _webgl_create_texture(width, height, format, raw_data(data))
+	texture, texture_ok := _webgl_create_texture(width, height, format, data)
 
 	if !texture_ok {
 		return RENDER_BACKEND_TEXTURE_NONE, false
@@ -561,6 +489,7 @@ webgl_update_texture :: proc(
 	data: []u8,
 	rect: Rect,
 	pitch: int,
+	mip_level: int,
 ) -> bool {
 	tex := hm.get(&s.textures, th)
 
@@ -568,10 +497,31 @@ webgl_update_texture :: proc(
 		return false
 	}
 
+	_, pixel_format, pixel_type := webgl_translate_pixel_format(tex.format)
 	gl.BindTexture(gl.TEXTURE_2D, tex.id)
 	gl.PixelStorei(gl.UNPACK_ROW_LENGTH, i32(pitch / pixel_format_size(tex.format)))
-	gl.TexSubImage2D(gl.TEXTURE_2D, 0, i32(rect.x), i32(rect.y), i32(rect.w), i32(rect.h), gl.RGBA, gl.UNSIGNED_BYTE, len(data), raw_data(data))
+	gl.TexSubImage2D(gl.TEXTURE_2D, i32(mip_level), i32(rect.x), i32(rect.y), i32(rect.w), i32(rect.h), pixel_format, pixel_type, len(data), raw_data(data))
 	gl.PixelStorei(gl.UNPACK_ROW_LENGTH, 0)
+	return true
+}
+
+webgl_generate_mipmap :: proc(s: ^WebGL_State, th: Render_Backend_Texture) -> bool {
+	tex := hm.get(&s.textures, th)
+
+	if tex == nil {
+		log.errorf("Trying to generate mipmap for texture %v, but it is invalid.", th)
+		return false
+	}
+
+	gl.BindTexture(gl.TEXTURE_2D, tex.id)
+	webgl_drain_errors()
+	gl.GenerateMipmap(gl.TEXTURE_2D)
+
+	if err := gl.GetError(); err != gl.NO_ERROR {
+		log.errorf("Failed generating mipmap. GL error: %v", err)
+		return false
+	}
+
 	return true
 }
 
@@ -590,8 +540,10 @@ webgl_create_render_texture :: proc(
 	s: ^WebGL_State,
 	width: int,
 	height: int,
+	mip_levels: int,
 ) -> (Render_Backend_Texture, Render_Target_Handle, bool) {
-	texture, texture_ok := _webgl_create_texture(width, height, .RGBA_32_Float, nil)
+	@(static, rodata) empty_data: [MAX_MIP_LEVELS][]u8
+	texture, texture_ok := _webgl_create_texture(width, height, .RGBA_32_Float, empty_data[:mip_levels])
 
 	if !texture_ok {
 		return RENDER_BACKEND_TEXTURE_NONE, RENDER_TARGET_NONE, false
@@ -693,7 +645,13 @@ webgl_get_texture_sampler :: proc(s: ^WebGL_State, sampler: Texture_Sampler) -> 
 
 	smp := gl.CreateSampler()
 
-	min_filter := sampler.scale_down_filter == .Point ? gl.NEAREST : gl.LINEAR
+	min_filter: gl.Enum
+
+	switch sampler.scale_down_filter {
+	case .Point: min_filter = sampler.mip_filter == .Point ? gl.NEAREST_MIPMAP_NEAREST : gl.NEAREST_MIPMAP_LINEAR
+	case .Linear: min_filter = sampler.mip_filter == .Point ? gl.LINEAR_MIPMAP_NEAREST : gl.LINEAR_MIPMAP_LINEAR
+	}
+
 	mag_filter := sampler.scale_up_filter == .Point ? gl.NEAREST : gl.LINEAR
 
 	gl.SamplerParameteri(smp, gl.TEXTURE_MIN_FILTER, i32(min_filter))
@@ -752,104 +710,59 @@ webgl_link_shader :: proc(vs_shader: gl.Shader, fs_shader: gl.Shader, err_buf: [
 
 webgl_load_shader :: proc(
 	s: ^WebGL_State,
-	vs_source: []byte,
-	fs_source: []byte,
-	desc_allocator := frame_allocator,
-	layout_formats: []Pixel_Format = {},
+	si: sc.Shader_Info,
+	inputs: []Shader_Input,
 ) -> (
 	_handle: Shader_Handle,
-	_desc: Shader_Desc,
+	_err: string,
 	_ok: bool,
 ) {
-	// Built up as the shaders are reflected over, and only handed back once everything worked.
-	// Filling in a named return value instead would mean the naked returns below hand out a
-	// half-built description alongside their `false`.
-	desc: Shader_Desc
+	code := si.code[.GLSL_ES_300]
 
 	@static err: [1024]u8
 	err_msg: string
-	vs_shader, vs_shader_ok := webgl_compile_shader_from_source(vs_source, gl.VERTEX_SHADER, err[:], &err_msg)
+	vs_shader, vs_shader_ok := webgl_compile_shader_from_source(code.vertex, gl.VERTEX_SHADER, err[:], &err_msg)
 
 	if !vs_shader_ok  {
-		log.error(err_msg)
+		_err = strings.clone(err_msg, frame_allocator)
 		return
 	}
 	
-	fs_shader, fs_shader_ok := webgl_compile_shader_from_source(fs_source, gl.FRAGMENT_SHADER, err[:], &err_msg)
+	fs_shader, fs_shader_ok := webgl_compile_shader_from_source(code.fragment, gl.FRAGMENT_SHADER, err[:], &err_msg)
 
 	if !fs_shader_ok {
-		log.error(err_msg)
+		_err = strings.clone(err_msg, frame_allocator)
+		gl.DeleteShader(vs_shader)
 		return
 	}
 
 	program, program_ok := webgl_link_shader(vs_shader, fs_shader, err[:], &err_msg)
+	gl.DeleteShader(vs_shader)
+	gl.DeleteShader(fs_shader)
 
 	if !program_ok {
-		log.error(err_msg)
+		_err = strings.clone(err_msg, frame_allocator)
 		return
 	}
 
 	stride: int
 
-	{
-		num_attribs := gl.GetProgramParameter(program, gl.ACTIVE_ATTRIBUTES)
-		desc.inputs = make([]Shader_Input, num_attribs, desc_allocator)
-
-		for i in 0..<num_attribs {
-			attrib_info := gl.GetActiveAttrib(program, u32(i), frame_allocator)
-			loc := gl.GetAttribLocation(program, attrib_info.name)
-
-			type: Shader_Input_Type
-
-			switch attrib_info.type {
-			case gl.FLOAT: type = .F32
-			case gl.FLOAT_VEC2: type = .Vec2
-			case gl.FLOAT_VEC3: type = .Vec3
-			case gl.FLOAT_VEC4: type = .Vec4
-			
-			/* Possible (gl.) types:
-
-			   FLOAT, FLOAT_VEC2, FLOAT_VEC3, FLOAT_VEC4, FLOAT_MAT2,
-			   FLOAT_MAT3, FLOAT_MAT4, FLOAT_MAT2x3, FLOAT_MAT2x4,
-			   FLOAT_MAT3x2, FLOAT_MAT3x4, FLOAT_MAT4x2, FLOAT_MAT4x3,
-			   INT, INT_VEC2, INT_VEC3, INT_VEC4, UNSIGNED_INT, 
-			   UNSIGNED_INT_VEC2, UNSIGNED_INT_VEC3, UNSIGNED_INT_VEC4,
-			   DOUBLE, DOUBLE_VEC2, DOUBLE_VEC3, DOUBLE_VEC4, DOUBLE_MAT2,
-			   DOUBLE_MAT3, DOUBLE_MAT4, DOUBLE_MAT2x3, DOUBLE_MAT2x4,
-			   DOUBLE_MAT3x2, DOUBLE_MAT3x4, DOUBLE_MAT4x2, or DOUBLE_MAT4x3 */
-
-			case: log.errorf("Unknown type: %v", attrib_info.type)
-			}
-
-			name := strings.clone(attrib_info.name, desc_allocator)
-			
-			format := len(layout_formats) > 0 ? layout_formats[loc] : get_shader_input_format(name, type)
-			desc.inputs[i] = {
-				name = name,
-				register = int(loc),
-				format = format,
-				type = type,
-			}
-
-			input_format := get_shader_input_format(name, type)
-			format_size := pixel_format_size(input_format)
-
-			stride += format_size
-		}
+	for input in inputs {
+		stride += pixel_format_size(input.format)
 	}
 
 	gl_shd := WebGL_Shader {
 		program = program,
 		vao = gl.CreateVertexArray(),
+		uses_frag_coord_flip = si.uses_frag_coord_flip,
+		frag_coord_flip_offset = si.frag_coord_flip_offset,
 	}
-
 
 	gl.BindBuffer(gl.ARRAY_BUFFER, s.vertex_buffer_gpu)
 	gl.BindVertexArray(gl_shd.vao)
 
 	offset: int
-	for idx in 0..<len(desc.inputs) {
-		input := desc.inputs[idx]
+	for input in inputs {
 		format_size := pixel_format_size(input.format)
 		gl.EnableVertexAttribArray(i32(input.register))	
 		format, num_components, norm := webgl_describe_pixel_format(input.format)
@@ -859,182 +772,57 @@ webgl_load_shader :: proc(
 
 	gl.BindBuffer(gl.ARRAY_BUFFER, 0)
 
-	constant_descs := make([dynamic]Shader_Constant_Desc, desc_allocator)
-	gl_constants := make([dynamic]WebGL_Shader_Constant, s.allocator)
-	texture_bindpoint_descs := make([dynamic]Shader_Texture_Bindpoint_Desc, desc_allocator)
-	gl_texture_bindings := make([dynamic]WebGL_Texture_Binding, s.allocator)
-
-	{
-		num_active_uniforms := gl.GetProgramParameter(program, gl.ACTIVE_UNIFORMS)
-
-		for cidx in 0..<num_active_uniforms {
-			uniform_info := gl.GetActiveUniform(program, u32(cidx), frame_allocator)
-			loc := gl.GetUniformLocation(program, uniform_info.name)
-
-			if uniform_info.type == gl.SAMPLER_2D {
-				append(&texture_bindpoint_descs, Shader_Texture_Bindpoint_Desc {
-					name = strings.clone(uniform_info.name, desc_allocator),
-				})
-
-				append(&gl_texture_bindings, WebGL_Texture_Binding {
-					loc = loc,
-				})
-			} else {
-				append(&constant_descs, Shader_Constant_Desc {
-					name = strings.clone(uniform_info.name, desc_allocator),
-					size = webgl_uniform_size(uniform_info.type),
-				})
-
-				append(&gl_constants, WebGL_Shader_Constant {
-					type = .Uniform,
-					loc = loc,
-					uniform_type = uniform_info.type,
-				})
-			}
+	if si.constants_size > 0 {
+		if gl.GetProgramParameter(program, gl.ACTIVE_UNIFORM_BLOCKS) > 0 {
+			gl.UniformBlockBinding(program, 0, 0)
+			gl_shd.constant_buffer = gl.CreateBuffer()
+			gl_shd.has_constant_buffer = true
+			gl.BindBuffer(gl.UNIFORM_BUFFER, gl_shd.constant_buffer)
+			gl.BufferData(gl.UNIFORM_BUFFER, si.constants_size, nil, gl.DYNAMIC_DRAW)
+			gl.BindBuffer(gl.UNIFORM_BUFFER, 0)
 		}
 	}
 
-	// Blocks are like constant buffers in D3D, it's like a struct with multiple uniforms inside
-	{
-		num_active_uniform_blocks := gl.GetProgramParameter(program, gl.ACTIVE_UNIFORM_BLOCKS)
-		gl_shd.constant_buffers = make([]WebGL_Shader_Constant_Buffer, num_active_uniform_blocks, s.allocator)
+	gl_shd.texture_bindings = make([]WebGL_Texture_Binding, si.num_textures, s.allocator)
 
-		for cb_idx in 0..<num_active_uniform_blocks {
-			name := gl.GetActiveUniformBlockName(program, i32(cb_idx), frame_allocator)
-			idx := gl.GetUniformBlockIndex(program, name)
-
-			if i32(idx) >= num_active_uniform_blocks {
-				continue
-			}
-
-			size: i32
-
-			// TODO investigate if we need std140 layout in the shader or what is fine?
-			gl.GetActiveUniformBlockParameter(program, idx, gl.UNIFORM_BLOCK_DATA_SIZE, &size)
-
-			if size == 0 {
-				log.errorf("Uniform block %v has size 0", name)
-				continue
-			}
-
-			buf := gl.CreateBuffer()
-			gl.BindBuffer(gl.UNIFORM_BUFFER, buf)
-			gl.BufferData(gl.UNIFORM_BUFFER, int(size), nil, gl.DYNAMIC_DRAW)
-			gl.BindBufferBase(gl.UNIFORM_BUFFER, idx, buf)
-
-			gl_shd.constant_buffers[cb_idx] = {
-				block_index = idx,
-				buffer = buf,
-				size = int(size),
-			}
-
-			num_uniforms: i32
-			gl.GetActiveUniformBlockParameter(program, idx, gl.UNIFORM_BLOCK_ACTIVE_UNIFORMS, &num_uniforms)
-
-			uniform_indices := make([]i32, num_uniforms, frame_allocator)
-			gl.GetActiveUniformBlockParameter(program, idx, gl.UNIFORM_BLOCK_ACTIVE_UNIFORM_INDICES, raw_data(uniform_indices))
-
-			for var_idx in 0..<num_uniforms {
-				uniform_idx := u32(uniform_indices[var_idx])
-
-				offset: i32
-				gl.GetActiveUniforms(program, { uniform_idx }, gl.UNIFORM_OFFSET, &offset)
-
-				uniform_info := gl.GetActiveUniform(program, uniform_idx, desc_allocator)
-
-				append(&constant_descs, Shader_Constant_Desc {
-					name = uniform_info.name,
-					size = webgl_uniform_size(uniform_info.type),
-				})
-
-				append(&gl_constants, WebGL_Shader_Constant {
-					type = .Block_Variable,
-					loc = idx,
-					block_variable_offset = u32(offset),
-				})
-			}
-		}
+	for &binding, binding_idx in gl_shd.texture_bindings {
+		binding.loc = gl.GetUniformLocation(
+			program,
+			sc.texture_info_of(si, binding_idx).name,
+		)
 	}
 
-	assert(len(constant_descs) == len(gl_constants))
-	desc.constants = constant_descs[:]
-	desc.texture_bindpoints = texture_bindpoint_descs[:]
-	gl_shd.constants = gl_constants[:]
-	gl_shd.texture_bindings = gl_texture_bindings[:]
+	shader_handle, shader_add_err := hm.add(&s.shaders, gl_shd)
+	if shader_add_err != nil {
+		_err = fmt.aprintf(
+			"Failed to add shader. Error: %v",
+			shader_add_err,
+			allocator = frame_allocator,
+		)
 
-	shader_handle, shader_handle_err := hm.add(&s.shaders, gl_shd)
-
-	if shader_handle_err != nil {
-		log.errorf("Failed adding shader to handle map: %v", shader_handle_err)
-		gl.DeleteProgram(program)
-		gl.DeleteShader(vs_shader)
-		gl.DeleteShader(fs_shader)
 		return
 	}
 
-	return shader_handle, desc, true
+	return shader_handle, "", true
 }
 
-// I might have missed something. But it doesn't seem like GL gives you this information.
-webgl_uniform_size :: proc(t: gl.Enum) -> int {
-	sz: int
-	switch t {
-	case gl.FLOAT:        sz = 4*1
-
-	case gl.FLOAT_VEC2:   sz = 4*2*1
-	case gl.FLOAT_MAT2:   sz = 4*2*2
-	case gl.FLOAT_MAT2x3: sz = 4*2*3
-	case gl.FLOAT_MAT2x4: sz = 4*2*4
-
-	case gl.FLOAT_VEC3:   sz = 4*3*1
-	case gl.FLOAT_MAT3x2: sz = 4*3*2
-	case gl.FLOAT_MAT3:   sz = 4*3*3
-	case gl.FLOAT_MAT3x4: sz = 4*3*4
-
-	case gl.FLOAT_VEC4:   sz = 4*4*1
-	case gl.FLOAT_MAT4x2: sz = 4*4*2
-	case gl.FLOAT_MAT4x3: sz = 4*4*3
-	case gl.FLOAT_MAT4:   sz = 4*4*4
-
-	case gl.BOOL:      sz = 4*1
-	case gl.BOOL_VEC2: sz = 4*2
-	case gl.BOOL_VEC3: sz = 4*3
-	case gl.BOOL_VEC4: sz = 4*4
-
-	case gl.INT:      sz = 4*1
-	case gl.INT_VEC2: sz = 4*2
-	case gl.INT_VEC3: sz = 4*3
-	case gl.INT_VEC4: sz = 4*4
-
-	case gl.UNSIGNED_INT:      sz = 4*1
-	case gl.UNSIGNED_INT_VEC2: sz = 4*2
-	case gl.UNSIGNED_INT_VEC3: sz = 4*3
-	case gl.UNSIGNED_INT_VEC4: sz = 4*4
-	case: log.errorf("Unhandled uniform type: %x", t)
-	}
-
-	return sz
-}
-
-webgl_translate_pixel_format :: proc(f: Pixel_Format) -> gl.Enum {
+webgl_translate_pixel_format :: proc(f: Pixel_Format) -> (internal_format: gl.Enum, format: gl.Enum, type: gl.Enum) {
 	switch f {
-	case .RGBA_32_Float: return gl.RGBA
-	case .RGB_32_Float: return gl.RGB
-	case .RG_32_Float: return gl.RG
-	case .R_32_Float: return gl.RED
+	case .RGBA_32_Float: return gl.RGBA32F, gl.RGBA, gl.FLOAT
+	case .RGB_32_Float: return gl.RGB32F, gl.RGB, gl.FLOAT
+	case .RG_32_Float: return gl.RG32F, gl.RG, gl.FLOAT
+	case .R_32_Float: return gl.R32F, gl.RED, gl.FLOAT
 
-	// IS THIS STUFF CORRECT? Compare to GL backend
-	// Do we need float textures? What is happening...
-	case .RGBA_8_Norm: return gl.RGBA
-	case .RG_8_Norm: return gl.RG
-	case .R_8_Norm: return gl.RED
-	case .R_8_UInt: return gl.RED
+	case .RGBA_8_Norm: return gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE
+	case .RG_8_Norm: return gl.RG8, gl.RG, gl.UNSIGNED_BYTE
+	case .R_8_Norm: return gl.R8, gl.RED, gl.UNSIGNED_BYTE
+	case .R_8_UInt: return gl.R8UI, gl.RED_INTEGER, gl.UNSIGNED_BYTE
 
 	case .Unknown: fallthrough
-	case: log.error("Unhandled pixel format %v", f) 
+	case: log.error("Unhandled pixel format %v", f)
 	}
-	
-	return 0
+
+	return 0, 0, 0
 }
 
 
@@ -1065,19 +853,63 @@ webgl_destroy_shader :: proc(s: ^WebGL_State, h: Shader_Handle) {
 		return
 	}
 
-	delete(shd.constant_buffers, s.allocator)
-	delete(shd.constants, s.allocator)
 	delete(shd.texture_bindings, s.allocator)
 }
 
-webgl_default_shader_vertex_source :: proc() -> []byte {
-	vertex_source := #load("default_shaders/default_shader_webgl_vertex.glsl")
-	return vertex_source
+webgl_read_backbuffer :: proc(s: ^WebGL_State, pixels: []u8) -> bool {
+	row_size := s.width * 4
+
+	if len(pixels) != row_size * s.height {
+		return false
+	}
+
+	gl.BindFramebuffer(gl.FRAMEBUFFER, 0)
+	gl.ReadPixelsSlice(0, 0, i32(s.width), i32(s.height), gl.RGBA, gl.UNSIGNED_BYTE, pixels)
+	row := make([]u8, row_size, frame_allocator)
+
+	for y in 0..<s.height / 2 {
+		top := pixels[y * row_size:(y + 1) * row_size]
+		bottom := pixels[(s.height - 1 - y) * row_size:(s.height - y) * row_size]
+		copy(row, top)
+		copy(top, bottom)
+		copy(bottom, row)
+	}
+
+	return true
 }
 
-webgl_default_shader_fragment_source :: proc() -> []byte {
-	fragment_source := #load("default_shaders/default_shader_webgl_fragment.glsl")
-	return fragment_source
+webgl_read_render_texture :: proc(
+	s: ^WebGL_State,
+	th: Render_Backend_Texture,
+	mip_level: int,
+	width: int,
+	height: int,
+	pixels: []f32,
+) -> bool {
+	tex := hm.get(&s.textures, th)
+
+	if tex == nil || len(pixels) != width * height * 4 {
+		return false
+	}
+
+	framebuffer := gl.CreateFramebuffer()
+	gl.BindFramebuffer(gl.FRAMEBUFFER, framebuffer)
+	gl.FramebufferTexture2D(
+		gl.FRAMEBUFFER,
+		gl.COLOR_ATTACHMENT0,
+		gl.TEXTURE_2D,
+		tex.id,
+		i32(mip_level),
+	)
+	ok := gl.CheckFramebufferStatus(gl.FRAMEBUFFER) == gl.FRAMEBUFFER_COMPLETE
+
+	if ok {
+		gl.ReadPixelsSlice(0, 0, i32(width), i32(height), gl.RGBA, gl.FLOAT, pixels)
+	}
+
+	gl.BindFramebuffer(gl.FRAMEBUFFER, 0)
+	gl.DeleteFramebuffer(framebuffer)
+	return ok
 }
 
 webgl_get_depth_clip_range :: proc() -> (min: f32, max: f32) {

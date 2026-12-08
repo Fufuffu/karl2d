@@ -30,7 +30,7 @@ main :: proc() {
 init :: proc() {
 	k2.init(INITIAL_WIDTH, INITIAL_HEIGHT, "UI LIB", options = {window_mode = .Windowed_Resizable})
 	ui_context = ui.init(padding = 4, corner = 6)
-	image_texture = k2.load_texture_from_bytes(#load("../raylib_ports/shaders_texture_waves/space.png"))
+	image_texture = k2.load_texture_from_bytes(#load("../raylib_shaders_texture_waves/space.png"))
 }
 
 step :: proc() -> bool {

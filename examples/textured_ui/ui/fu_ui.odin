@@ -1,7 +1,6 @@
 package ui
 
 import k2 "../../.."
-import "base:runtime"
 import "core:fmt"
 import "core:math"
 
@@ -827,7 +826,7 @@ progress_bar :: proc(
 
 	assert(max_value > min_value)
 
-	value := clamp(value, min_value, max_value)
+	clamped_value := clamp(value, min_value, max_value)
 	content_rect := Rect{rect.x, rect.y, rect.w, ui_context.row_height}
 
 	label_size := k2.measure_text(label_text, FONT_SIZE_DEF)
@@ -853,7 +852,7 @@ progress_bar :: proc(
 	draw_bar(
 		ui_context,
 		bg_rect,
-		(value - min_value) / (max_value - min_value),
+		(clamped_value - min_value) / (max_value - min_value),
 		style,
 		ui_context.theme.widget_bg,
 		ui_context.theme.accent,
@@ -862,7 +861,7 @@ progress_bar :: proc(
 	draw_text_align(
 		ui_context,
 		Rect{bg_rect.x, content_rect.y, bg_rect.w, content_rect.h},
-		fmt.tprintf(fmt_str, value),
+		fmt.tprintf(fmt_str, clamped_value),
 		ui_context.theme.text,
 		hor_align = .Center,
 		ver_align = .Center,

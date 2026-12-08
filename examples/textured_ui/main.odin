@@ -232,8 +232,8 @@ draw_backpack :: proc() {
 		item_rect := row(&list, 56, 6)
 		if ui.is_mouse_in_rect(ctx, item_rect) && ctx.mouse_button == .Pressed do selected_item = i
 		if selected_item == i do ui.draw_skin(ctx, item_rect, skin(ATLAS_CARD))
-		icon_rect := ui.cut_left(&item_rect, 40)
-		ui.image_region(ctx, {icon_rect.x + 7, icon_rect.y + 9, 26, 30}, atlas, item.icon)
+		item_icon_rect := ui.cut_left(&item_rect, 40)
+		ui.image_region(ctx, {item_icon_rect.x + 7, item_icon_rect.y + 9, 26, 30}, atlas, item.icon)
 		label({item_rect.x + 4, item_rect.y + 3, item_rect.w - 8, 24}, item.name, 14)
 		label({item_rect.x + 4, item_rect.y + 27, item_rect.w - 8, 23}, item.detail, 11)
 	}

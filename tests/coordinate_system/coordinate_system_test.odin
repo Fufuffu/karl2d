@@ -260,6 +260,38 @@ draw_rect_outline_covers_its_screen_rectangle :: proc(t: ^testing.T) {
 }
 
 @(test)
+draw_rect_outline_placement_moves_its_outer_edge :: proc(t: ^testing.T) {
+	for flip in FLIPS {
+		flip_y = flip
+
+		got := draw_and_measure(proc() {
+			k2.draw_rect_outline(screen_rect(100, 100, 40, 20), 2, k2.WHITE, .Outside)
+		})
+
+		expect_bounds(t, got, 24, 98, 98, 142, 122)
+
+		got = draw_and_measure(proc() {
+			k2.draw_rect_outline(screen_rect(100, 100, 40, 20), 2, k2.WHITE, .Center)
+		})
+
+		expect_bounds(t, got, 24, 99, 99, 141, 121)
+	}
+}
+
+@(test)
+draw_circle_outline_is_centred_on_its_screen_position :: proc(t: ^testing.T) {
+	for flip in FLIPS {
+		flip_y = flip
+
+		got := draw_and_measure(proc() {
+			k2.draw_circle_outline(screen_pos(200, 150), 30, 4, k2.WHITE, segments = 8)
+		})
+
+		expect_bounds(t, got, 48, 170, 120, 230, 180)
+	}
+}
+
+@(test)
 draw_circle_is_centred_on_its_screen_position :: proc(t: ^testing.T) {
 	for flip in FLIPS {
 		flip_y = flip
@@ -278,10 +310,10 @@ draw_line_spans_its_screen_endpoints :: proc(t: ^testing.T) {
 		flip_y = flip
 
 		got := draw_and_measure(proc() {
-			k2.draw_line(screen_pos(10, 20), screen_pos(120, 90), 3, k2.WHITE)
+			k2.draw_line(screen_box_pos(10, 20, 1), screen_box_pos(120, 90, 1), 3, k2.WHITE)
 		})
 
-		expect_bounds(t, got, 6, 9.20, 18.72, 120.80, 91.26)
+		expect_bounds(t, got, 6, 8.43, 18.42, 122.57, 92.56)
 	}
 }
 
@@ -333,8 +365,8 @@ draw_text_is_placed_like_a_rect :: proc(t: ^testing.T) {
 		flip_y = flip
 		expect_text(t, "Ag", k2.FONT_DEFAULT, 12, 99, 102, 120.79, 120.99)
 		expect_text(t, "Ag\nBh", k2.FONT_DEFAULT, 24, 99, 102, 120.85, 137.01)
-		expect_text(t, "Ag", the_static_font, 12, 100, 102.84, 119.80, 119.82)
-		expect_text(t, "Ag\nBh", the_static_font, 24, 100, 102.84, 119.84, 135.84)
+		expect_text(t, "Ag", the_static_font, 12, 99, 102, 120.79, 121.00)
+		expect_text(t, "Ag\nBh", the_static_font, 24, 99, 102, 120.85, 137.00)
 	}
 }
 

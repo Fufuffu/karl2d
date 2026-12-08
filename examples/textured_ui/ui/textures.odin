@@ -31,19 +31,18 @@ destroy :: proc(ui_context: ^UI_Context, allocator := context.allocator) {
 }
 
 load_slice_shader :: proc() -> k2.Shader {
-	shader: k2.Shader
-	ok: bool
-	when k2.RENDER_BACKEND_NAME == "d3d11" {
-		shader, ok = k2.load_shader_from_bytes(#load("nine_slice.hlsl"), #load("nine_slice.hlsl"))
-	} else when k2.RENDER_BACKEND_NAME == "gl" || k2.RENDER_BACKEND_NAME == "webgl" {
-		VERSION :: "#version 330\n" when k2.RENDER_BACKEND_NAME == "gl" else "#version 300 es\n"
-		VERTEX :: VERSION + #load("nine_slice.vert", string)
-		FRAGMENT :: VERSION + #load("nine_slice.frag", string)
-		shader, ok = k2.load_shader_from_bytes(transmute([]u8)VERTEX, transmute([]u8)FRAGMENT)
-	} else {
-		#panic("Textured UI requires D3D11, GL, or WebGL")
+	compiled, compile_errors, compile_ok := k2.compile_shader_from_bytes(
+		k2.DEFAULT_VERTEX_SHADER,
+		#load("nine_slice_fragment.glsl"),
+		context.temp_allocator,
+	)
+	if !compile_ok {
+		panic(k2.format_shader_compile_errors(compile_errors, "Failed compiling the UI slice shader"))
 	}
-	assert(ok, "Failed to load the UI slice shader")
+	shader, shader_error, shader_ok := k2.load_shader(compiled)
+	if !shader_ok {
+		panic(shader_error)
+	}
 	return shader
 }
 

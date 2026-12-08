@@ -52,7 +52,7 @@ Ktx2_Transcode_Result :: struct {
 
 // Load a UASTC KTX2 image, transcode it directly to a GPU-native block format, and upload it.
 ktx2_load_texture :: proc(bytes: []u8, options: Load_Texture_Options = {}) -> (Texture, bool) #optional_ok {
-	if .Premultiply_Alpha in options {
+	if options.premultiply_alpha {
 		log.error("KTX2 textures cannot be premultiplied at load time; encode premultiplied source pixels instead")
 		return {}, false
 	}
@@ -68,7 +68,7 @@ ktx2_load_texture :: proc(bytes: []u8, options: Load_Texture_Options = {}) -> (T
 	}
 
 	if result.uncompressed {
-		return load_texture_from_bytes_raw(result.data, width, height, .RGBA_8_Norm)
+		return load_texture_from_bytes_raw(result.data, width, height, .RGBA_8_Norm, options)
 	}
 	return load_texture_from_bytes_compressed(result.data, width, height, result.format)
 }

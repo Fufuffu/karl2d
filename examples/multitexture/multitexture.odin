@@ -20,12 +20,22 @@ tex2: k2.Texture
 init :: proc() {
 	k2.init(1080, 1080, "Karl2D Multitexture Example")
 
-	when k2.RENDER_BACKEND_NAME == "gl" {
-		shd = k2.load_shader_from_file("gl_multitexture_vertex_shader.glsl", "gl_multitexture_fragment_shader.glsl")
-	} else when k2.RENDER_BACKEND_NAME == "webgl" {
-		shd = k2.load_shader_from_bytes(#load("webgl_multitexture_vertex_shader.glsl"), #load("webgl_multitexture_fragment_shader.glsl"))
-	} else {
-		shd = k2.load_shader_from_file("multitexture_shader.hlsl", "multitexture_shader.hlsl")	
+	shd_compiled, compile_shd_errors, compile_shd_ok := k2.compile_shader_from_bytes(
+		k2.DEFAULT_VERTEX_SHADER,
+		#load("multitexture_shader_fragment.glsl"),
+		context.temp_allocator,
+	)
+
+	if !compile_shd_ok {
+		panic(k2.format_shader_compile_errors(compile_shd_errors, "Failed compiling shader"))
+	}
+	
+	shd_error: k2.Load_Shader_Error
+	shd_ok: bool
+	shd, shd_error, shd_ok = k2.load_shader(shd_compiled)
+
+	if !shd_ok {
+		panic(shd_error)
 	}
 	
 	tex1 = k2.load_texture_from_bytes(#load("../basics/sixten.jpg"))

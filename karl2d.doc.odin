@@ -404,9 +404,29 @@ draw_rect_vec :: proc(
 	rotation: f32 = 0,
 )
 
-// Draw the outline of a rectangle with a specific thickness. The outline is drawn using four
-// rectangles.
-draw_rect_outline :: proc(r: Rect, thickness: f32, color: Color)
+// Draw the outline of a rectangle with a specific thickness.
+//
+// The outline can be inside, outside or centered on the edge of the rectangle, choose which with
+// `placement`. The default is inside.
+draw_rect_outline :: proc(
+	rect: Rect,
+	thickness: f32,
+	color: Color,
+	placement := Outline_Placement.Inside,
+	origin: Vec2 = {},
+	rotation: f32 = 0,
+)
+
+// Like `draw_rect_outline` but the position and size of the rectangle come as two parameters.
+draw_rect_outline_vec :: proc(
+	position: Vec2,
+	size: Vec2,
+	thickness: f32,
+	color: Color,
+	placement := Outline_Placement.Inside,
+	origin: Vec2 = {},
+	rotation: f32 = 0,
+)
 
 // Draw rectangle with rounded edges
 // Segments represents how many triangles the corners will have multiplied by 2
@@ -417,11 +437,25 @@ draw_rect_rounded :: proc(rec: Rect, roundness: f32, c: Color, origin: Vec2 = 0,
 // perfect! It is drawn using a number of "cake segments".
 draw_circle :: proc(center: Vec2, radius: f32, color: Color, segments := 16)
 
-// Like `draw_circle` but only draws the outer edge of the circle.
-draw_circle_outline :: proc(center: Vec2, radius: f32, thickness: f32, color: Color, segments := 16)
+// Draw the outline of a circle. Like `draw_circle` but only a ring of `thickness` is drawn.
+//
+// The outline's placement can be inside, outside or centered on the edge of the circle, choose
+// using `placement`. The default is inside.
+draw_circle_outline :: proc(
+	center: Vec2,
+	radius: f32,
+	thickness: f32,
+	color: Color,
+	placement := Outline_Placement.Inside,
+	segments := 16,
+)
 
 // Draws a line from `start` to `end` of a certain thickness.
 draw_line :: proc(start: Vec2, end: Vec2, thickness: f32, color: Color)
+
+// Draws a series of lines that connects the supplied points. Pass `closed = true` in order to
+// make the last point return to the first one.
+draw_line_strip :: proc(points: []Vec2, thickness: f32, color: Color, closed := false)
 
 // Draws a triangle using three vertices. The order of the vertices does not matter: Clockwise and
 // counter-clockwise triangles will give the same result.
@@ -510,7 +544,12 @@ draw_text :: proc(
 // TEXTURE MANAGEMENT //
 //--------------------//
 
-// Create an empty texture.
+// Create a blank texture of some size. `format` is the format the texture will have on the GPU.
+//
+// `mip_levels` must be in the range between `1` and `get_max_mip_levels(width, height)`. Each mip
+// level is a smaller and smaller version of the texture. It helps with avoiding artifacts when
+// drawing the texture scaled down. `mip_levels := 1` means that no extra levels except the "full
+// size texture" are created.
 //
 // The second return value is `true` if the texture was created correctly. It's optional to handle
 // this error, it will also be logged. In case of failure, the returned `Texture` will still be
@@ -519,13 +558,15 @@ create_texture :: proc(
 	width: int,
 	height: int,
 	format: Pixel_Format,
+	mip_levels := 1,
 ) -> (Texture, bool) #optional_ok
 
 // Load a texture from disk and upload it to the GPU so you can draw it to the screen.
 // Supports KTX2, PNG, JPEG, BMP and TGA. KTX2 payloads are transcoded directly to a GPU-native
 // block format; PNG/JPEG/BMP/TGA payloads are decoded to RGBA pixels first.
 //
-// The `options` parameter can be used to specify things things such as premultiplication of alpha.
+// The `options` parameter can be used to specify things such as premultiplication of alpha and
+// mipmap options.
 //
 // The second return value is `true` if the texture was loaded correctly. It's optional to handle
 // this error, it will also be logged. In case of failure, the returned `Texture` will still be
@@ -539,7 +580,8 @@ load_texture_from_file :: proc(
 // Supports KTX2, PNG, JPEG, BMP and TGA. KTX2 payloads are transcoded directly to a GPU-native
 // block format; PNG/JPEG/BMP/TGA payloads are decoded to RGBA pixels first.
 //
-// The `options` parameter can be used to specify things things such as premultiplication of alpha.
+// The `options` parameter can be used to specify things such as premultiplication of alpha and
+// mipmap options.
 //
 // The second return value is `true` if the texture was loaded correctly. It's optional to handle
 // this error, it will also be logged. In case of failure, the returned `Texture` will still be
@@ -553,6 +595,9 @@ load_texture_from_bytes :: proc(
 // This assumes that there is no header in the data. If your data has a header (you read the data
 // from a file on disk), then please use `load_texture_from_bytes` instead.
 //
+// The `options` parameter can be used to specify things such as premultiplication of alpha and
+// mipmap options.
+//
 // The second return value is `true` if the texture was loaded correctly. It's optional to handle
 // this error, it will also be logged. In case of failure, the returned `Texture` will still be
 // possible to use, but it won't draw anything.
@@ -561,39 +606,28 @@ load_texture_from_bytes_raw :: proc(
 	width: int,
 	height: int,
 	format: Pixel_Format,
+	options: Load_Texture_Options = {},
 ) -> (Texture, bool) #optional_ok
 
 // Create a GPU texture from an image stored in RAM. There are currently no procedures to manipulate
 // the image. However, you can create an `Image` struct manually and fill out the data as needed.
 //
+// The `options` parameter can be used to specify things such as premultiplication of alpha and
+// mipmap options.
+//
 // The second return value is `true` if the texture was loaded correctly. It's optional to handle
 // this error, it will also be logged. In case of failure, the returned `Texture` will still be
 // possible to use, but it won't draw anything.
-load_texture_from_image :: proc(image: Image) -> (Texture, bool) #optional_ok
+load_texture_from_image :: proc(
+	image: Image,
+	options: Load_Texture_Options = {},
+) -> (Texture, bool) #optional_ok
 
-// Load an image from disk into RAM. Supports the same formats as `load_texture_from_file`. The
-// image is always RGBA8 with straight (non-premultiplied) alpha.
-//
-// Use `destroy_image` when you are done with it.
-//
-// The second return value is `true` if the image was loaded correctly. It's optional to handle
-// this error, it will also be logged. In case of failure, the returned `Image` will be empty: it
-// has no pixels and a width and height of zero.
-load_image_from_file :: proc(filename: string) -> (Image, bool) #optional_ok
-
-// Load an image from a byte slice into RAM, for instance from `#load("my_image.png")`. Supports
-// the same formats as `load_texture_from_bytes`. The image is always RGBA8 with straight
-// (non-premultiplied) alpha.
-//
-// Use `destroy_image` when you are done with it.
-//
-// The second return value is `true` if the image was loaded correctly. It's optional to handle
-// this error, it will also be logged. In case of failure, the returned `Image` will be empty: it
-// has no pixels and a width and height of zero.
-load_image_from_bytes :: proc(bytes: []u8) -> (Image, bool) #optional_ok
-
-// Destroy an image previously loaded using `load_image_from_file` or `load_image_from_bytes`.
-destroy_image :: proc(img: Image)
+// Create a texture with a mipmap from a series of images. The first image in the slice is the full
+// size of the texture. That texture is referred to as "mip level 0". Each image provided after that
+// is smaller than the previous, and must have a specific size. The size is given by
+// `get_mip_level_width`/`get_mip_level_height`.
+load_texture_from_mipmap_images :: proc(images: []Image) -> (Texture, bool) #optional_ok
 
 // Returns true if the texture is alive and possible to use. `TEXTURE_NONE` or a destroyed texture
 // will return `false`.
@@ -630,14 +664,45 @@ get_texture_size :: proc(texture: Texture) -> Vec2
 // Update a texture with new pixels. `bytes` is the new pixel data. `rect` is the rectangle in
 // `texture` where the new pixels should end up. `pitch` is the number of bytes between the start of
 // two rows, the default of `0` means that the rows are tightly packed.
-update_texture :: proc(texture: Texture, bytes: []u8, rect: Rect, pitch := 0) -> bool
+//
+// `mip_level` is only relevant if you've created the texture with more than one mip level. In that
+// case it is the index of the mip level you want to update. Note that the `rect` needs to be
+// smaller for higher mip levels. Get the size for a specific mip level using `get_mip_level_width`
+// and `get_mip_level_height`.
+update_texture :: proc(
+	texture: Texture,
+	bytes: []u8,
+	rect: Rect,
+	pitch := 0,
+	mip_level := 0,
+) -> bool
+
+// Generate mipmap for a texture. This requires that the texture was created with at least 2 mip
+// levels. See the `mip_levels` parameter of `create_texture` and the `mip_levels` option in
+// `Load_Texture_Options`.
+generate_mipmap :: proc(texture: Texture) -> bool
+
+// Given the width of the first mip level, get the width of a smaller one. The first mip level is
+// equivalent to the full width of the texture.
+get_mip_level_width :: proc(level_0_width: int, mip_level: int) -> int
+
+// Given the height of the first mip level, get the height of a smaller one. The first mip level is
+// equivalent to the full height of the texture.
+get_mip_level_height :: proc(level_0_height: int, mip_level: int) -> int
+
+// Tells you how many images a full mipmap chain can maximally contain.
+get_max_mip_levels :: proc(width: int, height: int) -> int
+
+// How many mipmap levels a texture was created with.
+get_texture_mip_levels :: proc(texture: Texture) -> int
 
 // Destroy a texture, freeing up any memory it has used on the GPU.
 destroy_texture :: proc(texture: Texture)
 
 // Controls how a texture should be filtered. You can choose "point" or "linear" filtering. Which
-// means "pixly" or "smooth". This filter will be used for up and down-scaling. If you want to
-// control up and down-scaling separately, then use `set_texture_sampler`.
+// means "pixly" or "smooth". This filter will be used for up and down-scaling as well as for mipmap
+// scaling. If you want to control up-, down- and mipmap-scaling separately, then use
+// `set_texture_sampler`.
 set_texture_filter :: proc(t: Texture, filter: Texture_Filter)
 
 // The the texture wrap mode of the texture. This controls what happens if you try to draw pixels
@@ -672,6 +737,116 @@ set_default_texture_sampler :: proc(sampler: Texture_Sampler)
 // Return the default texture sampler. It gets a default value during `init`, but may after that
 // have been changed using `set_default_texture_sampler`.
 get_default_texture_sampler :: proc() -> Texture_Sampler
+
+//--------//
+// IMAGES //
+//--------//
+
+// Load an image from disk into RAM. Supports the same formats as `load_texture_from_file`. The
+// image is always RGBA8 with straight (non-premultiplied) alpha. The `pixels` field in the returned
+// `Image` is allocated using `allocator`.
+//
+// Use `destroy_image` when you are done with it, or deallocate the `pixels` field with the same
+// allocator that was used to load the image.
+//
+// The second return value is `true` if the image was loaded correctly. In case of failure the
+// returned `Imgae` can still be used, but it's like an empty image of no size.
+load_image_from_file :: proc(
+	filename: string,
+	allocator := context.allocator,
+	temp_allocator := context.temp_allocator,
+) -> (Image, bool) #optional_ok
+
+// Like `load_image_from_file` but take an slice of bytes instead of a filename.
+load_image_from_bytes :: proc(
+	bytes: []u8,
+	allocator := context.allocator,
+	temp_allocator := context.temp_allocator,
+) -> (Image, bool) #optional_ok
+
+// Load the current contents of the screen into an image. This will ask the GPU to read back the
+// contents. It may not be particulary fast. It can be used to create "screenshots".
+//
+// This will cause the current batch to be drawn before the screen is read.
+//
+// The image is allocated using `allocator`, destroy it using `destroy_image`.
+load_image_from_screen :: proc(allocator := context.allocator) -> (Image, bool) #optional_ok
+
+// Load the contents of a render texture into an image. On some render backends, this may can be an
+// expensive operation.
+//
+// You can use this to get an image of any texture by first drawing that texture into a render
+// texture and then running this procedure.
+//
+// The image is allocated using `allocator`, destroy it using `destroy_image`.
+load_image_from_render_texture :: proc(
+	rt: Render_Texture,
+	allocator := context.allocator,
+	mip_level := 0,
+) -> (Image, bool) #optional_ok
+
+// Create an image of size width * height. This is a CPU-side image. It's essentially just an array
+// of pixels.
+//
+// The `pixels` slice inside the return value is allocated using `allocator`.
+//
+// Destroy the return value using `destroy_image` when you no longer need it, alternatively just
+// deallocate the `pixels` slice within the return value.
+create_image :: proc(
+	width: int,
+	height: int,
+	allocator := context.allocator,
+) -> Image
+
+// Destroy an image previously loaded using `create_image`, `load_image_from_file` or
+// `load_image_from_bytes`. You can also just delete `img.pixels` yourself.
+destroy_image :: proc(img: Image, allocator := context.allocator)
+
+// Get a single pixel color from the image, at position (x, y).
+image_get_pixel :: proc(img: Image, x: int, y: int) -> Color
+
+// Set a single pixel color at position (x, y).
+image_set_pixel :: proc(img: Image, x: int, y: int, color: Color)
+
+// Fill the entire image with a color
+image_fill :: proc(img: Image, color: Color)
+
+// Fill a rectangle within the image with a color. The origin of the image is the upper-left corner.
+image_fill_rect :: proc(img: Image, rect: Rect, color: Color)
+
+// Copy the image `src` into `dst` at position `dst_pos`.
+image_blit :: proc(dst: Image, dst_pos: Vec2, src: Image)
+
+// Copy a part of image `src` into `dst`. The part of `src` is defined by `src_rect`. The position
+// in `dst` is `dst_pos`.
+image_blit_rect :: proc(dst: Image, dst_pos: Vec2, src: Image, src_rect: Rect)
+
+// Copy a part of image `src` into `dst`. The part of `src` is defined by `src_rect` and it will be
+// copied into `dst` as defined by `dst_rect`. This will rescale the image (point filtering) if
+// `dst_rect` and `src_rect` differ in size.
+image_blit_fit :: proc(dst: Image, dst_rect: Rect, src: Image, src_rect: Rect)
+
+// Get the full rectangle that spans the image.
+get_image_rect :: proc(img: Image) -> Rect
+
+// Save an image to a file on disk. Choose the file format (PNG, JPG etc) using `format`.
+//
+// The extension of `filename` is irrelevant. `format` is always used.
+save_image_to_file :: proc(
+	img: Image,
+	filename: string,
+	format: Image_File_Format,
+	temp_allocator := context.temp_allocator,
+) -> bool
+
+// Save an image to a byte slice. Choose format using `format`. The byte slice is a complete image
+// that could be written straight to a file on disk.
+save_image_to_bytes :: proc(
+	img: Image,
+	format: Image_File_Format,
+	allocator := context.allocator,
+	temp_allocator := context.temp_allocator,
+) -> ([]u8, bool) #optional_ok
 
 //-------//
 // AUDIO //
@@ -1014,10 +1189,20 @@ update_audio :: proc()
 // Create a texture that you can render into. Meaning that you can draw into it instead of drawing
 // onto the screen. Use `set_render_texture` to enable this Render Texture for drawing.
 //
+// `mip_levels` must be in the range between `1` and `get_max_mip_levels(width, height)`. Each mip
+// level is a smaller and smaller version of the texture. It helps with avoiding artifacts when
+// drawing the texture scaled down. `mip_levels := 1` means that no extra levels except the "full
+// size texture" are created. Note that the mip levels are not filled automatically, you need to
+// call `generate_mipmap` to do that.
+//
 // The second return value is `true` if the render texture was created correctly. It's optional to
 // handle this error, it will also be logged. In case of failure, the returned `Render_Texture`
 // will still be possible to use, but setting it does nothing, so drawing stays where it was.
-create_render_texture :: proc(width: int, height: int) -> (Render_Texture, bool) #optional_ok
+create_render_texture :: proc(
+	width: int,
+	height: int,
+	mip_levels := 1,
+) -> (Render_Texture, bool) #optional_ok
 
 // Destroy a Render_Texture previously created using `create_render_texture`.
 destroy_render_texture :: proc(render_texture: Render_Texture)
@@ -1071,6 +1256,14 @@ rect_bottom_middle :: proc(r: Rect) -> Vec2
 
 // Get the bottom right corner of a rectangle.
 rect_bottom_right :: proc(r: Rect) -> Vec2
+
+// Get the left middle point of a rectangle. That is, the mid-point between the top left and bottom
+// left corners.
+rect_left_middle :: proc(r: Rect) -> Vec2
+
+// Get the right middle point of a rectangle. That is, the mid-point between the top right and
+// bottom right corners.
+rect_right_middle :: proc(r: Rect) -> Vec2
 
 // Make a rectangle smaller by `x` pixels in the horizontal direction and `y` pixels in the vertical
 rect_shrink :: proc(r: Rect, x: f32, y: f32) -> Rect
@@ -1225,34 +1418,106 @@ is_cursor_hidden :: proc() -> bool
 // SHADERS //
 //---------//
 
-// Load a shader from a vertex and fragment shader file. If the vertex and fragment shaders live in
-// the same file, then pass it twice.
+// Compile a shader so that you can later load it using `load_shader`. See `karl2d/default_shaders`
+// for examples of how the vertex and fragment files can look. If you pass empty string then the
+// default file is used. I.e. if `vertex_filename` is `""` then
+// `default_shaders/default_shader_vertex.glsl` is used.
 //
-// `layout_formats` can in many cases be left default initialized. It is used to specify the format
-// of the vertex shader inputs. By formats this means the format that you pass on the CPU side.
+// The returned `Compiled_Shader` will contain data allocated using `allocator`.
 //
-// The second return value is `true` if the shader was loaded correctly. It's optional to handle
-// this error, it will also be logged. In case of failure, the returned `Shader` will still be
-// possible to use, but setting it does nothing: drawing carries on with the shader already set.
-load_shader_from_file :: proc(
+// If the compilation fails, then the third return value is `false`. The returned slice
+// `[]Shader_Compile_Error` may contain additional information about the failure. The error slice
+// and the strings it contains is only valid during the current frame.
+compile_shader_from_files :: proc(
 	vertex_filename: string,
 	fragment_filename: string,
-	layout_formats: []Pixel_Format = {},
-) -> (Shader, bool) #optional_ok
+	allocator := context.allocator,
+	debug_info := ODIN_DEBUG,
+) -> (Compiled_Shader, []Shader_Compile_Error, bool)
 
-// Load a vertex and fragment shader from a block of memory. See `load_shader_from_file` for what
-// `layout_formats` means.
+// When an #include is hit, this is run. It should return the contents of the included file. Return
+// false in the second return value if the included file's data could not be located.
 //
-// The second return value is `true` if the shader was loaded correctly. It's optional to handle
-// this error, it will also be logged. In case of failure, the returned `Shader` will still be
-// possible to use, but setting it does nothing: drawing carries on with the shader already set.
-load_shader_from_bytes :: proc(
-	vertex_shader_bytes: []byte,
-	fragment_shader_bytes: []byte,
-	layout_formats: []Pixel_Format = {},
-) -> (Shader, bool) #optional_ok
+// `filename` is the file it wants to load. It's the resolved filename, which means: If you are
+// compiling `a/b.glsl` and that shader includes `c/d.glsl` which in turn includes `e.glsl` then
+// `filename == "a/c/e.glsl"`, `included_from == "a/c/d.glsl"` and `root_filename == "a/b.glsl"`
+//
+// `stage` can also be used to identify the shader, if you just need to know if the vertex or
+// fragment stage.
+//
+// Use `allocator` to allocate the returned data.
+Compile_Shader_From_Bytes_Load_Include :: #type proc(
+	filename: string,
+	included_from: string,
+	root_filename: string,
+	stage: Shader_Stage,
+	allocator: runtime.Allocator,
+) -> (data: []u8, ok: bool)
 
-// Destroy a shader previously loaded using `load_shader_from_file` or `load_shader_from_bytes`
+// Like `compile_shader_from_files` but takes byte arrays of already loaded shader source. To use
+// one of Karl2Ds default shader source files, pass `k2.DEFAULT_VERTEX_SHADER` or
+// `k2.DEFAULT_FRAGMENT_SHADER`.
+// 
+// `vertex_filename`/`fragment_filename` will be used for compilation errors.
+// 
+// About `load_include`: The GLSL files can use `#include "filename.glsl"` to load more files. When
+// using `compile_shader_from_files` such includes are resolved automatically. When using this
+// procedure you have to locate the data for each included file yourself. If you are compiling
+// shaders that contain `#include` directives, then pass a procedure to `load_include`. It will be
+// called when the compiler hits the include. It will be your job to return the data for the
+// included file. The filenames passed into `vertex_filename`/`fragment_filename` will be sent into
+// `load_include` as `root_filename`.
+//
+// If the compilation fails, then the third return value is `false`. The returned slice
+// `[]Shader_Compile_Error` may contain additional information about the failure. The error slice
+// and the strings it contains is only valid during the current frame.
+compile_shader_from_bytes :: proc(
+	vertex_source: []u8,
+	fragment_source: []u8,
+	allocator := context.allocator,
+	debug_info := ODIN_DEBUG,
+	vertex_filename := "vertex",
+	fragment_filename := "fragment",
+	load_include: Compile_Shader_From_Bytes_Load_Include = nil,
+) -> (Compiled_Shader, []Shader_Compile_Error, bool)
+
+// For getting a string containing all shader compile errors.
+format_shader_compile_errors :: proc(
+	errors: []Shader_Compile_Error,
+	heading: string,
+	allocator := context.temp_allocator,
+) -> string
+
+// Load a shader from a shader compiled using `compile_shader_from_files` or
+// `compile_shader_from_bytes`. You can also directly use the `karl2d/shader_compiler` package to
+// compile shaders. That package can be run as a separate program in order to compile shaders ahead
+// of running the game, i.e:
+// `odin run karl2d/shader_compiler -- vertex.glsl fragment.glsl -out:my_shader.k2shader`. You can
+// later load it and pass it to this procedure. If you load it from disk you'll get a `[]u8` type,
+// just cast it to `k2.Compiler_Shader` type before passing it to this procedure.
+//
+// All shaders are written in GLSL. See `default_shaders` folder for an example of the format. The
+// format is close to GLSL version 330, with some features removed (the ones not used by Karl2D).
+//
+// `input_formats` can in many cases be left default initialized. It is used to specify the format
+// of the vertex shader inputs. By formats this means the format that you pass on the CPU side.
+//
+// The third return value is `true` if the shader was loaded correctly. In that case you'll find an
+// error message in the `Load_Shader_Error` return value. The `Load_Shader_Error` is a string that
+// is only valid during the current frame.
+load_shader :: proc(
+	compiled_shader: Compiled_Shader,
+	input_formats: []Shader_Input_Format = {},
+) -> (Shader, Load_Shader_Error, bool)
+
+Load_Shader_Error :: string
+
+Shader_Input_Format :: struct {
+	name: string,
+	format: Pixel_Format,
+}
+
+// Destroy a shader previously loaded using `load_shader`
 destroy_shader :: proc(shader: Shader)
 
 // Fetches the shader that Karl2D uses by default.
@@ -1280,7 +1545,7 @@ set_shader_texture :: proc(shd: Shader, bindpoint: int, texture: Texture)
 //
 // `input` should be the index of the input and `val` should be a value of the correct size.
 //
-// You can modify which type that is expected for `val` by passing a custom `layout_formats` when
+// You can modify which type that is expected for `val` by passing a custom `input_formats` when
 // you load the shader.
 override_shader_input :: proc(shader: Shader, input: int, val: any)
 
@@ -1341,13 +1606,13 @@ camera_inverse_view_matrix :: proc(c: Camera) -> Mat4
 // `init` uses this procedure for the default window icon.
 //
 // Use `destroy_image` when you no longer need the image.
-make_karl2d_icon :: proc(size: int) -> Image
+make_karl2d_icon :: proc(size: int, allocator := context.allocator) -> Image
 
 // Makes a Karl2D logo that says KARL2D. It will be `width*width/3` pixels. It is created from pixel
 // art that is 30x10 pixels large. So a width that is divisible by 30 is recommended.
 //
 // Use `destroy_image` when you no longer need the image.
-make_karl2d_logo :: proc(width: int) -> Image
+make_karl2d_logo :: proc(width: int, allocator := context.allocator) -> Image
 
 // Choose how drawn colors are mixed with what is already drawn. The default is .Alpha.
 set_blend_mode :: proc(mode: Blend_Mode)
@@ -1424,6 +1689,12 @@ Rect :: struct {
 	w, h: f32,
 }
 
+Outline_Placement :: enum {
+	Inside,
+	Center,
+	Outside,
+}
+
 // An RGBA (Red, Green, Blue, Alpha) color. Each channel can have a value between 0 and 255.
 Color :: [4]u8
 
@@ -1485,19 +1756,27 @@ color_alpha :: proc(c: Color, a: u8) -> Color
 
 Texture :: distinct Handle
 
-Load_Texture_Option :: enum {
+Load_Texture_Options :: struct {
 	// Will multiply the alpha value of the each pixel into the its RGB values. Useful if you want
 	// to use `set_blend_mode(.Premultiplied_Alpha)`
-	Premultiply_Alpha,
-}
+	premultiply_alpha: bool,
 
-Load_Texture_Options :: bit_set[Load_Texture_Option]
+	// If true, then a mipmap will be generated (a chain of smaller versions for scaling down the
+	// texture in a nicer way). A full mipmap chain will be generated if this is `true` and
+	// `mip_levels` is `0`.
+	generate_mipmap: bool,
+
+	// Only to be used when `generate_mipmap` is true. If zero, then a full mipmap chain will be
+	// generated. If greater than zero, then only that many mip levels will be generated. Maximum
+	// value is given by `get_max_mip_levels(width, height)`.
+	mip_levels: int,
+}
 
 Blend_Mode :: enum {
 	Alpha,
 
 	// Requires the alpha-channel to be multiplied into texture RGB channels. You can automatically
-	// do this using the `Premultiply_Alpha` option when loading a texture.
+	// do this using the `premultiply_alpha` option when loading a texture.
 	Premultiplied_Alpha,
 
 	// Adds the source color, multiplied by its alpha, to the color already drawn.
@@ -1555,6 +1834,10 @@ Texture_Sampler :: struct {
 	// How the texture is filtered when it is scaled up.
 	scale_up_filter: Texture_Filter,
 
+	// Decides how to pick between mip levels. `Point` uses the nearest mip level. `Linear` blends
+	// between the two nearest mip levels.
+	mip_filter: Texture_Filter,
+
 	// The wrapping mode along the horizontal axis of the texture.
 	wrap_x: Texture_Wrap,
 
@@ -1570,6 +1853,8 @@ Texture_Object :: struct {
 	rb_texture: Render_Backend_Texture,
 	width: int,
 	height: int,
+	format: Pixel_Format,
+	mip_levels: int,
 	flip_y: bool,
 	sampler: Texture_Sampler,
 	sampler_overrides: bit_set[Texture_Sampler_Field],
@@ -1578,6 +1863,7 @@ Texture_Object :: struct {
 Texture_Sampler_Field :: enum {
 	Scale_Down_Filter,
 	Scale_Up_Filter,
+	Mip_Filter,
 	Wrap_X,
 	Wrap_Y,
 	Wrap_Border_Color,
@@ -1589,6 +1875,14 @@ Image :: struct {
 	pixels: []Color,
 	width: int,
 	height: int,
+}
+
+Image_File_Format :: enum {
+	PNG,
+	QOI,
+	TGA,
+	BMP,
+	JPEG,
 }
 
 Camera :: struct {
@@ -1704,11 +1998,21 @@ DEPTH_RANGE_DEFAULT_MAX :: 1
 
 Shader_Handle :: distinct Handle
 
+Compiled_Shader :: sc.Compiled_Shader
+Shader_Compile_Error :: sc.Compile_Error
+
+// .Vertex or .Fragment
+Shader_Stage :: sc.Shader_Stage
+
 SHADER_NONE :: Shader_Handle {}
 
 Shader_Constant_Location :: struct {
 	offset: int,
 	size: int,
+	rows: int,
+	columns: int,
+	array_len: int,
+	array_stride: int,
 }
 
 Shader :: struct {
@@ -1742,6 +2046,7 @@ Shader :: struct {
 	//
 	// It's recommended you use `override_shader_input` to modify these overrides.
 	input_overrides: []Shader_Input_Value_Override,
+	vertex_template: []u8,
 	default_input_offsets: [Shader_Default_Inputs]int,
 
 	// How many bytes a vertex uses gives the input of the shader.
@@ -1845,6 +2150,10 @@ Render_Backend_Texture :: distinct Handle
 Render_Target_Handle :: distinct Handle
 Font :: distinct int
 DEFAULT_FONT_DATA :: #load("default_fonts/roboto.ttf")
+DEFAULT_VERTEX_SHADER_FILENAME :: "default_shaders/default_shader_vertex.glsl"
+DEFAULT_VERTEX_SHADER :: #load(DEFAULT_VERTEX_SHADER_FILENAME)
+DEFAULT_FRAGMENT_SHADER_FILENAME :: "default_shaders/default_shader_fragment.glsl"
+DEFAULT_FRAGMENT_SHADER :: #load(DEFAULT_FRAGMENT_SHADER_FILENAME)
 
 // The cursors an operating system provides out of the box. Use with `set_cursor`.
 //
@@ -1889,8 +2198,7 @@ Font_Baked_Glyph_Range :: struct {
 
 Font_Baked_Glyph :: struct {
 	value: rune,
-	// stbtt index, for faster lookup
-	index: int,
+	index: ot.Glyph_Index,
 	rect: Rect,
 	offset: Vec2,
 	advance: f32,
@@ -1957,9 +2265,6 @@ Audio_Stream_Mode :: enum {
 	From_Bytes,
 }
 
-// From stb_vorbis.odin "In my test files the maximal-size usage is ~150KB.)"
-VORBIS_STATE_SIZE :: 300 * mem.Kilobyte
-
 Audio_Stream_Cursor :: struct {
 	// Where in `Audio_Stream_Data.buffer` we have most recently written samples. Together with
 	// `Audio_Voice_Object.offset`, this forms a circular buffer. This field is the 'head' and the
@@ -1982,8 +2287,7 @@ Audio_Stream_Cursor :: struct {
 Audio_Stream_Data :: struct {
 	handle: Audio_Stream,
 	
-	vorbis: ^stbv.vorbis,
-	vorbis_buffer: stbv.vorbis_alloc,
+	vorbis: vorbis.Decoder,
 	voice: Audio_Voice,
 	bus: Audio_Bus,
 	volume: f32,
@@ -2023,6 +2327,7 @@ Audio_Stream_Data :: struct {
 
 	// use if mode == .From_Bytes
 	bytes: []u8,
+	bytes_offset: int,
 }
 
 // The format used to describe that data passed to `load_audio_clip_from_bytes_raw`.
@@ -2209,11 +2514,19 @@ State :: struct {
 	font_atlas_texture: Texture,
 	shape_drawing_texture: Texture,
 
+	// Calculated when `set_camera` runs, from the _LINE_NUDGE constant. This is a tiny offset
+	// added when lines are drawn. It makes lines end up at the intended position in a pixel
+	// perfect game. Otherwise lines may be one pixel off. This is because lines are centered around
+	// the mid-point of pixels and it may not be clear which pixel that should actually cover.
+	line_nudge: Vec2,
+
 	// These `current_` are set when procs like `set_shader` etc run. When you draw more stuff, then
 	// they are compared against what `current_draw_call` says. If there is a difference, then a new
 	// draw call is set up.
 	current_camera: Maybe(Camera),
 	current_shader: Shader,
+	batch_vertex_offsets: [Shader_Default_Inputs]int,
+	batch_vertex_z_offset: int,
 	current_scissor: Maybe(Rect),
 	current_texture: Texture,
 	textures: hm.Dynamic_Handle_Map(Texture_Object, Texture),

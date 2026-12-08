@@ -13,12 +13,15 @@ Support the project by becoming a sponsor here on [GitHub](https://github.com/sp
 - Cameras for moving, rotating and scaling the view
 - Audio playback of audio clips and music
 - Support for mouse, keyboard and gamepad
-- Platforms: Windows, Linux, Mac, Web
-- Touch support on web
+- Platforms: Windows, Linux, Mac, Web, and Android (see [Running on Android](#running-on-android) section)
+- Touch support on Web and Android
+- Custom shader compiler that takes GLSL and turns it into whatever the renderer on each platform needs, including debug information
+- Few dependencies: The library attempts to contain all the code down to the OS/rendering APIs
+- Easy to understand for both humans and AI agents: An easy-to-overview API. You can read and modify the library all the way down to the OS calls without digging into dependencies.
 
 ## Getting started
 
-1. Install the Odin compiler using the instructions on [odin-lang.org](https://odin-lang.org)
+1. Install the Odin compiler using the instructions on [odin-lang.org](https://odin-lang.org). On Windows? Use my [odin-installer](https://github.com/karl-zylinski/odin-installer)
 2. Create a folder for your game
 3. Within your game folder, put the contents of this repository into a subfolder called `karl2d`
 4. Within your game folder, create a file called `game.odin` (or `whatever_you_want.odin`) and copy this into it:
@@ -42,7 +45,7 @@ main :: proc() {
 5. Navigate into the your game folder using a command prompt and run your game by writing `odin run .` (note the period!)
 6. A simple program that just shows the word "Hellope!" will appear. See the examples below for ideas on what to do next, or read [karl2d.doc.odin](https://github.com/karl-zylinski/karl2d/blob/master/karl2d.doc.odin) for an API overview.
 7. Enjoy!
-8. If you want to make a web build of your game, continue to the [Making a web build](#making-a-web-build) section below.
+8. If you want to make a web build of your game, continue to the [Making a web build](#making-a-web-build) section below. See [Running on Android](#running-on-android) for how to make a phone build of your game.
 
 ## Get help
 
@@ -170,14 +173,46 @@ load_texture :: proc($name: string) -> k2.Texture {
 
 The `$` in front of the `name` parameter ensures that you're passing a compile-time constant, which makes it possible to use `#load` within the web version.
 
+## Running on Android
+
+To run your game on your Android phone, use the `build_android` tool that Karl2D comes with. For example, if you are currently in the Karl2D folder, then you can run the `touch` example on your Android phone by executing:
+
+```bash
+odin run build_android -- examples/touch -run
+```
+
+This assumes that you have the phone available for USB or Wireless debugging, so that `adb` can control it. The `-run` argument will install the app and start it on your connected phone. Skip `-run` to just produce a `.apk` file.
+
+> NOTE: If you have `karl2d` as a subfolder inside your game directory, then you probably want to run:
+>
+> `odin run karl2d/build_android -- . -run`
+
+If you do not have the Android SDK or Java installed, then you can download a portable copy of it all into the `build_android/sdk` folder by running:
+```bash
+odin run build_android/setup
+```
+
+After this completes, `build_android` will look inside the `build_android/sdk` folder for the SDK and Java.
+
+### Android assets folder
+
+There is an assets folder within an Android app. You can make `build_android` bundle things into it like so:
+```bash
+odin run build_android -- examples/audio -assets:*.ogg -run
+```
+
+You can also point out an entire folder using `-assets`. You can use `-assets` multiple times to include those things. The path you pass to `-assets` is relative to the root of the program you are building, in this case relative to `examples/audio`.
+
+Procedures like `k2.load_texture_from_file` will automatically find the bundled assets. However, if you write your own code that loads them at runtime using for example `os.read_entire_file`, then use the `/android_asset/` prefix on your path. The Karl2D procs resource loading procedures use that prefix automatically.
+
 ## Hot reload
 Some kind of gameplay code hot reload is planned as part of the library. Currently, there is an experimental implementation of this in a separate repository: https://github.com/karl-zylinski/karl2d-hot-reload-template
 
-## Beta status and roadmap
+## Beta status
 
 Karl2D is currently is currently in beta. If you find _any_ issues, then please create an issue here on GitHub!
 
-For the roadmap of future releases, please see to the [milestones](https://github.com/karl-zylinski/karl2d/milestones)
+See the [milestones](https://github.com/karl-zylinski/karl2d/milestones) for a list of big things to come.
 
 ## Architecture notes
 
@@ -187,14 +222,32 @@ The platform-independent parts and the API lives in `karl2d.odin`. There is a [`
 
 The platform abstraction depends on the operating system. I do not use anything like GLFW in order to abstract away window creation and event handling. Less libraries between you and the OS, less trouble when shipping!
 
-The rendering abstraction tells Karl2D how to talk to the GPU. I currently support three rendering APIs: D3D11, OpenGL and WebGL. On some platforms you have multiple choices, for example on Windows you can use both D3D11 and OpenGL (using the compile flag `-define:KARL2D_RENDER_BACKEND=gl/d3d11`). Using GL on windows may be beneficial if you want to share shader code between the desktop and web version (as they use almost the same verions of `glsl`). Some kind of shader-cross-API-compilation is _planned_, but not implemented.
+The rendering abstraction tells Karl2D how to talk to the GPU. I currently support three rendering APIs: D3D11, OpenGL and WebGL. On some platforms you have multiple choices, for example on Windows you can use both D3D11 and OpenGL (using the compile flag `-define:KARL2D_RENDER_BACKEND=gl/d3d11`). Each of these are known as _rendering backends_. All rendering backends use the same shading language: GLSL. There is a custom shader compiler in the `shader_compiler` folder that takes GLSL and directly outputs whatever each backend needs.
 
-The platform independent code in `karl2d.odin` creates a list of vertices for each batch it needs to render. That's done independently of the rendering backend. The backend is just fed that list, along with information about what shader and such to use.
+The platform independent rendering code in `karl2d.odin` creates a list of vertices for each batch it needs to render. That's done independently of the rendering backend. The backend is just fed that list, along with information about what shader and such to use.
 
-The audio support in Karl2D is done using a software mixer that is part of `karl2d.odin`. The audio abstraction is small, it takes care of feeding the mixed audio samples into the platform's audio API. I wrote a blog post called [Audio in Karl2D: Software mixing, OS APIs and general design](https://zylinski.se/posts/audio-in-karl2d-software-mixing/) where I describe how the audio system works.
+The audio support in Karl2D is done using a software mixer that is part of `karl2d.odin`. I wrote a blog post called [Audio in Karl2D: Software mixing, OS APIs and general design](https://zylinski.se/posts/audio-in-karl2d-software-mixing/) where I describe how the audio system works. Since that blog post was written, I've introduced an audio mixer thread. On platforms that support threading (everything except web), the mixer thread calls the mixing procedure and pulls the samples out of it. On web the mixer is run and then the samples are pushed into the web audio backend.
 
 The web builds do not need emscripten, instead I've written a WebGL backend and make use of the official Odin JS runtime.
 
 On Linux there are two windowing systems to choose between: `x11` and `wayland`. Karl2D dynamically opens their shared libraries and tries to connect to them, first it tries wayland, and then x11. Therefore it does not need both to be installed to launch. It is all handled at runtime. End users can define the environment variable `KARL2D_LINUX_WINDOWING=x11/wayland` if they need to override it (usually for troubleshooting).
+
+## How AI programming is used
+
+The core parts of Karl2D were written without any AI support at all:
+- The whole API in karl2d.odin
+- All documentation. AI is not allowed to write any documentation, not even for non-public code
+- The Windows, Linux, Mac and Web platforms
+- The D3D11, gl and webgl renderers
+- The waveout, ALSA, CoreAudio and WebAudio backends and the audio mixer
+- Essentially the whole architecture is designed by Karl Zylinski
+
+AI aided the creation of some late parts of the library, such as:
+- Shader compiler
+- STB library ports
+- Wayland client-side decorations
+- Tests
+- Additional platform bindings
+- Android platform and android build tools
 
 ## Have fun!
